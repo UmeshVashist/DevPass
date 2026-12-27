@@ -175,6 +175,27 @@ export default function MasterPasswordModal({
 
     setIsSubmitting(true);
     try {
+      // 1. Try direct Gmail SMTP OTP first (100% reliable inbox delivery)
+      const smtpRes = await fetch('/api/passwords/send-otp', {
+        method: 'POST',
+      });
+      const smtpData = await smtpRes.json().catch(() => ({}));
+
+      if (smtpRes.ok && smtpData.success) {
+        setOtpMethod('smtp');
+        setOtpAlreadyVerified(false);
+        setForgotStep('verify');
+        setResendCooldown(30);
+        setInfoMessage(`6-digit OTP sent to ${smtpData.email || registeredEmail}`);
+        return;
+      }
+
+      if (smtpData.code !== 'SMTP_NOT_CONFIGURED') {
+        setError(smtpData.error || 'Failed to send OTP to your Gmail.');
+        return;
+      }
+
+      // 2. If SMTP is not configured yet, fall back to Clerk email_code
       const verification = await session.startVerification({ level: 'first_factor' });
 
       if (verification.status === 'complete') {
@@ -212,20 +233,9 @@ export default function MasterPasswordModal({
         }
       }
 
-      // Fallback: prepare verification directly on primaryEmailAddress
-      if (user.primaryEmailAddress) {
-        await user.primaryEmailAddress.prepareVerification({ strategy: 'email_code' });
-        setOtpMethod('email');
-        setOtpAlreadyVerified(false);
-        setForgotStep('verify');
-        setResendCooldown(30);
-        setInfoMessage(`6-digit OTP sent to ${registeredEmail}. Check Inbox & Spam folder.`);
-        return;
-      }
-
-      setError('Email OTP verification is not enabled on this Clerk instance.');
+      setError(smtpData.error || 'Gmail SMTP is not configured in .env.local.');
     } catch (err) {
-      console.error('Failed to send Clerk OTP:', err);
+      console.error('Failed to send OTP:', err);
       const clerkMsg =
         err?.errors?.[0]?.longMessage ||
         err?.errors?.[0]?.message ||
@@ -257,7 +267,9 @@ export default function MasterPasswordModal({
 
     setIsSubmitting(true);
     try {
-      if (!otpAlreadyVerified) {
+      let isClerkVerified = otpAlreadyVerified;
+
+      if (!otpAlreadyVerified && otpMethod !== 'smtp') {
         if (otpMethod === 'email') {
           if (!user?.primaryEmailAddress) {
             throw new Error('Primary email address not found.');
@@ -270,6 +282,7 @@ export default function MasterPasswordModal({
             setIsSubmitting(false);
             return;
           }
+          isClerkVerified = true;
         } else {
           if (!session) {
             throw new Error('Clerk session expired. Please refresh and try again.');
@@ -283,13 +296,18 @@ export default function MasterPasswordModal({
             setIsSubmitting(false);
             return;
           }
+          isClerkVerified = true;
         }
       }
 
       const res = await fetch('/api/passwords/reset-master', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newMasterPassword: newPassword }),
+        body: JSON.stringify({
+          newMasterPassword: newPassword,
+          otpCode: otpCode.trim(),
+          clerkVerified: isClerkVerified,
+        }),
       });
 
       const data = await res.json();

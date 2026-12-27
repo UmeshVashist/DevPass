@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { auth, clerkClient } from '@clerk/nextjs/server';
+import crypto from 'crypto';
 import { google } from 'googleapis';
 import { getSheetRows, resolveSheetDetails, clearCache } from '@/lib/googleSheets';
 import { encryptData, decryptData } from '@/lib/crypto';
@@ -30,7 +31,7 @@ export async function POST(request) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { newMasterPassword } = body;
+    const { newMasterPassword, otpCode, clerkVerified } = body;
 
     if (!newMasterPassword || typeof newMasterPassword !== 'string' || newMasterPassword.length < 6) {
       return NextResponse.json(
@@ -41,6 +42,35 @@ export async function POST(request) {
 
     const client = await clerkClient();
     const user = await client.users.getUser(userId);
+
+    // Verify OTP unless Clerk reverification already completed
+    if (!clerkVerified) {
+      const storedOtp = user.privateMetadata?.vaultResetOtp;
+      if (!storedOtp || !otpCode) {
+        return NextResponse.json(
+          { error: 'OTP verification required. Please request a new OTP.' },
+          { status: 400 }
+        );
+      }
+      if (Date.now() > storedOtp.expiresAt) {
+        return NextResponse.json(
+          { error: 'OTP has expired. Please request a new OTP.' },
+          { status: 400 }
+        );
+      }
+      const submittedHash = crypto
+        .createHash('sha256')
+        .update(`${userId}::${String(otpCode).trim()}`)
+        .digest('hex');
+
+      if (submittedHash !== storedOtp.otpHash) {
+        return NextResponse.json(
+          { error: 'Invalid OTP code. Please check your Gmail and try again.' },
+          { status: 400 }
+        );
+      }
+    }
+
     const recoveryCipher = user.privateMetadata?.vaultRecoveryCipher;
     let oldMasterPassword = null;
 
@@ -130,11 +160,13 @@ export async function POST(request) {
 
     clearCache();
 
-    // Update recovery backup with new master password
+    // Update recovery backup with new master password and clear used OTP
     const newRecoveryCipher = encryptRecoverySecret(newMasterPassword, userId);
     await client.users.updateUserMetadata(userId, {
       privateMetadata: {
+        ...user.privateMetadata,
         vaultRecoveryCipher: newRecoveryCipher,
+        vaultResetOtp: null,
       },
     });
 
