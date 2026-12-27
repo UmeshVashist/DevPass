@@ -42,6 +42,7 @@ export default function MasterPasswordModal({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [otpAlreadyVerified, setOtpAlreadyVerified] = useState(false);
+  const [otpMethod, setOtpMethod] = useState('session'); // 'session' | 'email'
   const [resendCooldown, setResendCooldown] = useState(0);
 
   const registeredEmail = user?.primaryEmailAddress?.emailAddress || '';
@@ -188,20 +189,41 @@ export default function MasterPasswordModal({
       );
       const emailAddressId = emailFactor?.emailAddressId || user.primaryEmailAddressId;
 
-      if (!emailAddressId) {
-        setError('No registered email address found on your Clerk account.');
+      if (emailFactor && emailAddressId) {
+        const prep = await session.prepareFirstFactorVerification({
+          strategy: 'email_code',
+          emailAddressId,
+        });
+
+        if (prep?.status === 'complete') {
+          setOtpAlreadyVerified(true);
+          setForgotStep('verify');
+          setInfoMessage('Your Clerk session is verified. Enter your new Master Password below.');
+          return;
+        }
+
+        if (prep?.firstFactorVerification?.status === 'unverified') {
+          setOtpMethod('session');
+          setOtpAlreadyVerified(false);
+          setForgotStep('verify');
+          setResendCooldown(30);
+          setInfoMessage(`6-digit OTP sent to ${registeredEmail}. Check Inbox & Spam folder.`);
+          return;
+        }
+      }
+
+      // Fallback: prepare verification directly on primaryEmailAddress
+      if (user.primaryEmailAddress) {
+        await user.primaryEmailAddress.prepareVerification({ strategy: 'email_code' });
+        setOtpMethod('email');
+        setOtpAlreadyVerified(false);
+        setForgotStep('verify');
+        setResendCooldown(30);
+        setInfoMessage(`6-digit OTP sent to ${registeredEmail}. Check Inbox & Spam folder.`);
         return;
       }
 
-      await session.prepareFirstFactorVerification({
-        strategy: 'email_code',
-        emailAddressId,
-      });
-
-      setOtpAlreadyVerified(false);
-      setForgotStep('verify');
-      setResendCooldown(30);
-      setInfoMessage(`6-digit OTP sent to ${registeredEmail}`);
+      setError('Email OTP verification is not enabled on this Clerk instance.');
     } catch (err) {
       console.error('Failed to send Clerk OTP:', err);
       const clerkMsg =
@@ -236,19 +258,31 @@ export default function MasterPasswordModal({
     setIsSubmitting(true);
     try {
       if (!otpAlreadyVerified) {
-        if (!session) {
-          throw new Error('Clerk session expired. Please refresh and try again.');
-        }
-
-        const attempt = await session.attemptFirstFactorVerification({
-          strategy: 'email_code',
-          code: otpCode.trim(),
-        });
-
-        if (attempt.status !== 'complete') {
-          setError('Invalid or incomplete OTP code. Please check your Gmail and try again.');
-          setIsSubmitting(false);
-          return;
+        if (otpMethod === 'email') {
+          if (!user?.primaryEmailAddress) {
+            throw new Error('Primary email address not found.');
+          }
+          const attempt = await user.primaryEmailAddress.attemptVerification({
+            code: otpCode.trim(),
+          });
+          if (attempt?.verification?.status !== 'verified') {
+            setError('Invalid OTP code. Please check your Gmail and try again.');
+            setIsSubmitting(false);
+            return;
+          }
+        } else {
+          if (!session) {
+            throw new Error('Clerk session expired. Please refresh and try again.');
+          }
+          const attempt = await session.attemptFirstFactorVerification({
+            strategy: 'email_code',
+            code: otpCode.trim(),
+          });
+          if (attempt.status !== 'complete') {
+            setError('Invalid or incomplete OTP code. Please check your Gmail and try again.');
+            setIsSubmitting(false);
+            return;
+          }
         }
       }
 
