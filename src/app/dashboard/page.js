@@ -258,7 +258,25 @@ export default function Dashboard() {
   const handlePasswordChangeSuccess = (newPassword, newRawRecords) => {
     setMasterPassword(newPassword);
     setRecords(newRawRecords);
+    fetch('/api/passwords/recovery-backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ masterPassword: newPassword }),
+    }).catch(() => {});
     showToast('Vault password updated and re-encrypted successfully.');
+  };
+
+  const handleMasterResetSuccess = (newPassword, newRawRecords, preservedCount = 0) => {
+    setMasterPassword(newPassword);
+    if (Array.isArray(newRawRecords)) {
+      setRecords(newRawRecords);
+    }
+    setIsUnlocked(true);
+    showToast(
+      preservedCount > 0
+        ? `Master Password reset & ${preservedCount} saved password(s) unlocked!`
+        : 'Master Password reset & Vault unlocked!'
+    );
   };
 
   const handleDelete = async (recordId) => {
@@ -288,6 +306,7 @@ export default function Dashboard() {
       <MasterPasswordModal
         records={records}
         onUnlock={handleUnlock}
+        onResetSuccess={handleMasterResetSuccess}
         isLoadingRecords={isLoadingRecords}
       />
     );
